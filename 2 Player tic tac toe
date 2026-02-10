@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NEON Hockey Tic-Tac-Toe</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 0 80px rgba(0, 255, 255, 0.2);
+            border-radius: 20px;
+            overflow: hidden;
+            border: 2px solid #333;
+        }
+
+        canvas {
+            display: block;
+            background: radial-gradient(circle at center, #1a1a2e 0%, #000000 100%);
+            cursor: none;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 10;
+        }
+
+        #winMessage {
+            font-size: 6rem;
+            font-weight: 900;
+            color: #fff;
+            text-transform: uppercase;
+            font-style: italic;
+            display: none;
+            text-align: center;
+            padding: 40px;
+            background: rgba(0, 0, 0, 0.85);
+            backdrop-filter: blur(10px);
+            border-top: 5px solid #fff;
+            border-bottom: 5px solid #fff;
+            box-shadow: 0 0 50px rgba(255, 255, 255, 0.5);
+            animation: pulseText 0.5s infinite alternate;
+        }
+
+        @keyframes pulseText {
+            from { transform: scale(1); text-shadow: 0 0 20px currentColor; }
+            to { transform: scale(1.1); text-shadow: 0 0 50px currentColor, 0 0 10px white; }
+        }
+
+        #restartBtn {
+            margin-top: 30px;
+            padding: 20px 50px;
+            font-size: 2rem;
+            font-weight: bold;
+            background: linear-gradient(45deg, #ff0055, #ff5500);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            pointer-events: auto;
+            display: none;
+            box-shadow: 0 0 30px #ff0055;
+            transition: transform 0.1s;
+            text-transform: uppercase;
+        }
+
+        #restartBtn:hover {
+            transform: scale(1.05);
+            box-shadow: 0 0 50px #ff0055;
+        }
+       
+        #restartBtn:active {
+            transform: scale(0.95);
+        }
+       
+        .instructions {
+            position: absolute;
+            top: 20px;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            color: rgba(255, 255, 255, 0.5);
+            font-weight: bold;
+            pointer-events: none;
+            font-size: 1rem;
+            text-shadow: 0 0 5px rgba(255,255,255,0.3);
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas"></canvas>
+    <div class="instructions">P1: WASD (Blue) | P2: Arrows (Red) | SMASH PIECES TO CENTER</div>
+    <div id="ui-layer">
+        <div id="winMessage">PLAYER 1 WINS!</div>
+        <button id="restartBtn">REMATCH</button>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const winMsg = document.getElementById('winMessage');
+    const restartBtn = document.getElementById('restartBtn');
+
+    // --- CONFIGURATION ---
+    const FRICTION = 0.98; // Slightly more drag
+    const PLAYER_ACCEL = 0.8; // More explosive power
+    const MAX_SPEED = 18; // Faster max speed
+    const PLAYER_RADIUS = 28;
+    const PUCK_RADIUS = 24;
+   
+    // HEAVY PHYSICS
+    const MASS_PLAYER = 8; // Players are tanks
+    const MASS_PUCK = 5;   // Pucks are heavy stones (up from 1)
+
+    // VFX CONFIG
+    const TRAIL_LENGTH = 10;
+    const SHAKE_DECAY = 0.9;
+   
+    // Rink Dimensions
+    let width, height;
+    let boardSize, cellSize;
+    let boardX, boardY;
+
+    // Game State
+    let gameActive = true;
+    let players = [];
+    let pucks = [];
+    let particles = [];
+    let keys = {};
+    let shakeIntensity = 0;
+    let frameCount = 0;
+
+    // --- CLASSES ---
+
+    class Particle {
+        constructor(x, y, color, speed, size, life) {
+            this.x = x;
+            this.y = y;
+            const angle = Math.random() * Math.PI * 2;
+            this.vx = Math.cos(angle) * speed * (Math.random() + 0.5);
+            this.vy = Math.sin(angle) * speed * (Math.random() + 0.5);
+            this.color = color;
+            this.size = size;
+            this.life = life;
+            this.maxLife = life;
+            this.decay = Math.random() * 0.05 + 0.02;
+        }
+       
+        update() {
+            this.x += this.vx;
+            this.y += this.vy;
+            this.vx *= 0.95;
+            this.vy *= 0.95;
+            this.life -= this.decay;
+            this.size *= 0.95;
+        }
+
+        draw() {
+            if (this.life <= 0) return;
+            ctx.globalAlpha = this.life;
+            ctx.fillStyle = this.color;
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    class Entity {
+        constructor(x, y, radius, mass) {
+            this.x = x;
+            this.y = y;
+            this.vx = 0;
+            this.vy = 0;
+            this.radius = radius;
+            this.mass = mass;
+            this.trail = [];
+        }
+
+        update() {
+            // Trail Logic
+            if (frameCount % 2 === 0) {
+                this.trail.push({x: this.x, y: this.y});
+                if (this.trail.length > TRAIL_LENGTH) this.trail.shift();
+            }
+
+            // Apply Velocity
+            this.x += this.vx;
+            this.y += this.vy;
+
+            // Apply Friction
+            this.vx *= FRICTION;
+            this.vy *= FRICTION;
+
+            // Wall Collisions (Bounce)
+            if (this.x - this.radius < 0) {
+                this.x = this.radius;
+                this.vx *= -0.6;
+                this.shake(2);
+                this.spawnParticles(5, '#fff', 5);
+            }
+            if (this.x + this.radius > width) {
+                this.x = width - this.radius;
+                this.vx *= -0.6;
+                this.shake(2);
+                this.spawnParticles(5, '#fff', 5);
+            }
+            if (this.y - this.radius < 0) {
+                this.y = this.radius;
+                this.vy *= -0.6;
+                this.shake(2);
+                this.spawnParticles(5, '#fff', 5);
+            }
+            if (this.y + this.radius > height) {
+                this.y = height - this.radius;
+                this.vy *= -0.6;
+                this.shake(2);
+                this.spawnParticles(5, '#fff', 5);
+            }
+        }
+
+        shake(amount) {
+            shakeIntensity = Math.min(shakeIntensity + amount, 20);
+        }
+
+        spawnParticles(count, color, speed) {
+            for(let i=0; i<count; i++) {
+                particles.push(new Particle(this.x, this.y, color, speed, Math.random()*3 + 1, 1.0));
+            }
+        }
+    }
+
+    class Player extends Entity {
+        constructor(x, y, color, glowColor, controls) {
+            super(x, y, PLAYER_RADIUS, MASS_PLAYER);
+            this.color = color;
+            this.glowColor = glowColor;
+            this.controls = controls;
+        }
+
+        handleInput() {
+            if (!gameActive) return;
+
+            let ax = 0;
+            let ay = 0;
+
+            if (keys[this.controls.up]) ay -= PLAYER_ACCEL;
+            if (keys[this.controls.down]) ay += PLAYER_ACCEL;
+            if (keys[this.controls.left]) ax -= PLAYER_ACCEL;
+            if (keys[this.controls.right]) ax += PLAYER_ACCEL;
+
+            this.vx += ax;
+            this.vy += ay;
+
+            // Cap Speed
+            const speed = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+            if (speed > MAX_SPEED) {
+                this.vx = (this.vx / speed) * MAX_SPEED;
+                this.vy = (this.vy / speed) * MAX_SPEED;
+            }
+           
+            // Speed Particles
+            if (speed > MAX_SPEED * 0.8 && Math.random() > 0.5) {
+                 particles.push(new Particle(
+                     this.x - (this.vx*2),
+                     this.y - (this.vy*2),
+                     this.glowColor,
+                     2, 2, 0.5
+                 ));
+            }
+        }
+
+        draw() {
+            // Draw Trail
+            ctx.beginPath();
+            if (this.trail.length > 0) {
+                ctx.moveTo(this.trail[0].x, this.trail[0].y);
+                for(let i=1; i<this.trail.length; i++) {
+                    ctx.lineTo(this.trail[i].x, this.trail[i].y);
+                }
+            }
+            ctx.lineWidth = this.radius;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = this.glowColor;
+            ctx.globalAlpha = 0.2;
+            ctx.stroke();
+            ctx.globalAlpha = 1.0;
+
+            // Draw Body
+            ctx.shadowBlur = 30;
+            ctx.shadowColor = this.glowColor;
+           
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color;
+            ctx.fill();
+           
+            // Highlights
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = 4;
+            ctx.stroke();
+           
+            ctx.beginPath();
+            ctx.arc(this.x - 8, this.y - 8, this.radius / 3, 0, Math.PI * 2);
+            ctx.fillStyle = "rgba(255,255,255,0.4)";
+            ctx.fill();
+        }
+    }
+
+    class Puck extends Entity {
+        constructor(x, y, type) {
+            super(x, y, PUCK_RADIUS, MASS_PUCK);
+            this.type = type;
+            if (type === 'X') {
+                this.color = '#00aaff';
+                this.glow = '#00ffff';
+            } else {
+                this.color = '#ff0055';
+                this.glow = '#ff55aa';
+            }
+        }
+
+        draw() {
+            // Draw Trail
+            if (Math.abs(this.vx) > 1 || Math.abs(this.vy) > 1) {
+                 ctx.beginPath();
+                if (this.trail.length > 0) {
+                    ctx.moveTo(this.trail[0].x, this.trail[0].y);
+                    for(let i=1; i<this.trail.length; i++) {
+                        ctx.lineTo(this.trail[i].x, this.trail[i].y);
+                    }
+                }
+                ctx.lineWidth = this.radius * 0.6;
+                ctx.lineCap = 'round';
+                ctx.strokeStyle = this.glow;
+                ctx.globalAlpha = 0.15;
+                ctx.stroke();
+                ctx.globalAlpha = 1.0;
+            }
+
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = this.glow;
+
+            // Base
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = '#222'; // Dark center
+            ctx.fill();
+           
+            // Ring
+            ctx.strokeStyle = this.color;
+            ctx.lineWidth = 4;
+            ctx.stroke();
+
+            // Text
+            ctx.font = "900 28px 'Courier New', monospace";
+            ctx.fillStyle = this.glow;
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.fillText(this.type, this.x, this.y + 2);
+           
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    // Input Handling
+    window.addEventListener('keydown', (e) => keys[e.code] = true);
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    // Physics Engine
+    function checkCollision(ent1, ent2) {
+        const dx = ent2.x - ent1.x;
+        const dy = ent2.y - ent1.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+
+        if (dist < ent1.radius + ent2.radius) {
+            // Collision Impact Calculation
+            const relativeSpeed = Math.sqrt((ent1.vx - ent2.vx)**2 + (ent1.vy - ent2.vy)**2);
+           
+            // BIG IMPACT VFX
+            if (relativeSpeed > 3) {
+                shakeIntensity = Math.min(shakeIntensity + relativeSpeed * 0.5, 25);
+               
+                // Spawn sparks at contact point
+                const angle = Math.atan2(dy, dx);
+                const cx = ent1.x + Math.cos(angle) * ent1.radius;
+                const cy = ent1.y + Math.sin(angle) * ent1.radius;
+               
+                for(let i=0; i<Math.floor(relativeSpeed * 2); i++) {
+                    particles.push(new Particle(cx, cy, '#ffffff', relativeSpeed, 2, 0.8));
+                    particles.push(new Particle(cx, cy, ent1 instanceof Player ? ent1.glowColor : '#ffaa00', relativeSpeed * 0.5, 3, 1));
+                }
+            }
+
+            // Resolve Overlap
+            const overlap = (ent1.radius + ent2.radius - dist) / 2;
+            const angle = Math.atan2(dy, dx);
+            const moveX = overlap * Math.cos(angle);
+            const moveY = overlap * Math.sin(angle);
+
+            ent1.x -= moveX;
+            ent1.y -= moveY;
+            ent2.x += moveX;
+            ent2.y += moveY;
+
+            // Resolve Velocity
+            const normalX = dx / dist;
+            const normalY = dy / dist;
+            const tangentX = -normalY;
+            const tangentY = normalX;
+
+            const v1n = normalX * ent1.vx + normalY * ent1.vy;
+            const v1t = tangentX * ent1.vx + tangentY * ent1.vy;
+            const v2n = normalX * ent2.vx + normalY * ent2.vy;
+            const v2t = tangentX * ent2.vx + tangentY * ent2.vy;
+
+            const m1 = ent1.mass;
+            const m2 = ent2.mass;
+
+            const v1nFinal = (v1n * (m1 - m2) + 2 * m2 * v2n) / (m1 + m2);
+            const v2nFinal = (v2n * (m2 - m1) + 2 * m1 * v1n) / (m1 + m2);
+
+            ent1.vx = v1nFinal * normalX + v1t * tangentX;
+            ent1.vy = v1nFinal * normalY + v1t * tangentY;
+            ent2.vx = v2nFinal * normalX + v2t * tangentX;
+            ent2.vy = v2nFinal * normalY + v2t * tangentY;
+        }
+    }
+
+    function init() {
+        resize();
+        resetGame();
+    }
+
+    function resize() {
+        width = Math.min(window.innerWidth - 40, 1000);
+        height = Math.min(window.innerHeight - 40, 700);
+        canvas.width = width;
+        canvas.height = height;
+
+        boardSize = Math.min(width, height) * 0.5;
+        cellSize = boardSize / 3;
+        boardX = (width - boardSize) / 2;
+        boardY = (height - boardSize) / 2;
+    }
+   
+    window.addEventListener('resize', () => {
+        resize();
+        [...players, ...pucks].forEach(e => {
+            e.x = Math.min(e.x, width - e.radius);
+            e.y = Math.min(e.y, height - e.radius);
+        });
+    });
+
+    function resetGame() {
+        gameActive = true;
+        winMsg.style.display = 'none';
+        restartBtn.style.display = 'none';
+        particles = [];
+        shakeIntensity = 0;
+
+        players = [
+            new Player(width * 0.1, height / 2, '#2980b9', '#00d2ff', {up:'KeyW', down:'KeyS', left:'KeyA', right:'KeyD'}),
+            new Player(width * 0.9, height / 2, '#c0392b', '#ff4d4d', {up:'ArrowUp', down:'ArrowDown', left:'ArrowLeft', right:'ArrowRight'})
+        ];
+
+        pucks = [];
+        for (let i = 0; i < 4; i++) {
+            let px, py;
+            do {
+                px = Math.random() * (width - 150) + 75;
+                py = Math.random() * (height - 150) + 75;
+            } while (
+                (px > boardX - 60 && px < boardX + boardSize + 60 &&
+                 py > boardY - 60 && py < boardY + boardSize + 60)
+            );
+            pucks.push(new Puck(px, py, 'X'));
+        }
+        for (let i = 0; i < 4; i++) {
+             let px, py;
+            do {
+                px = Math.random() * (width - 150) + 75;
+                py = Math.random() * (height - 150) + 75;
+            } while (
+                (px > boardX - 60 && px < boardX + boardSize + 60 &&
+                 py > boardY - 60 && py < boardY + boardSize + 60)
+            );
+            pucks.push(new Puck(px, py, 'O'));
+        }
+    }
+
+    function drawRink() {
+        // Glowing Grid Lines
+        ctx.save();
+        ctx.strokeStyle = "rgba(0, 255, 255, 0.1)";
+        ctx.lineWidth = 1;
+       
+        // Draw decorative subtle hex grid
+        /*
+        for(let x=0; x<width; x+=50) {
+            ctx.beginPath();
+            ctx.moveTo(x, 0); ctx.lineTo(x, height);
+            ctx.stroke();
+        }
+        for(let y=0; y<height; y+=50) {
+            ctx.beginPath();
+            ctx.moveTo(0, y); ctx.lineTo(width, y);
+            ctx.stroke();
+        }
+        */
+
+        // Center Red Line
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = "red";
+        ctx.beginPath();
+        ctx.moveTo(width / 2, 0);
+        ctx.lineTo(width / 2, height);
+        ctx.strokeStyle = 'rgba(255, 0, 50, 0.6)';
+        ctx.lineWidth = 8;
+        ctx.stroke();
+
+        // Blue Lines
+        ctx.shadowColor = "cyan";
+        ctx.beginPath();
+        ctx.moveTo(width / 3, 0);
+        ctx.lineTo(width / 3, height);
+        ctx.moveTo(width * 2 / 3, 0);
+        ctx.lineTo(width * 2 / 3, height);
+        ctx.strokeStyle = 'rgba(0, 200, 255, 0.4)';
+        ctx.lineWidth = 6;
+        ctx.stroke();
+       
+        ctx.restore();
+
+        // Face-off circles
+        ctx.strokeStyle = 'rgba(255, 0, 0, 0.3)';
+        ctx.lineWidth = 4;
+        [
+            {x: width*0.15, y: height*0.2}, {x: width*0.15, y: height*0.8},
+            {x: width*0.85, y: height*0.2}, {x: width*0.85, y: height*0.8}
+        ].forEach(pos => {
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, 50, 0, Math.PI*2);
+            ctx.stroke();
+            // Inner glowing dot
+            ctx.fillStyle = 'rgba(255,0,0,0.5)';
+            ctx.beginPath();
+            ctx.arc(pos.x, pos.y, 5, 0, Math.PI*2);
+            ctx.fill();
+        });
+    }
+
+    function drawBoard() {
+        // Neon Board
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = "#00ff00";
+        ctx.strokeStyle = '#00ff00';
+        ctx.lineWidth = 6;
+        ctx.lineCap = "round";
+       
+        ctx.beginPath();
+        // Verts
+        ctx.moveTo(boardX + cellSize, boardY);
+        ctx.lineTo(boardX + cellSize, boardY + boardSize);
+        ctx.moveTo(boardX + cellSize * 2, boardY);
+        ctx.lineTo(boardX + cellSize * 2, boardY + boardSize);
+        // Horiz
+        ctx.moveTo(boardX, boardY + cellSize);
+        ctx.lineTo(boardX + boardSize, boardY + cellSize);
+        ctx.moveTo(boardX, boardY + cellSize * 2);
+        ctx.lineTo(boardX + boardSize, boardY + cellSize * 2);
+        ctx.stroke();
+
+        // Subtle background for board
+        ctx.fillStyle = 'rgba(0, 20, 0, 0.3)';
+        ctx.fillRect(boardX, boardY, boardSize, boardSize);
+       
+        ctx.shadowBlur = 0;
+    }
+
+    function checkWin() {
+        if (!gameActive) return;
+
+        let grid = [[0,0,0],[0,0,0],[0,0,0]];
+        let winningCells = []; // Track which cells caused the win for VFX
+
+        for(let r=0; r<3; r++) {
+            for(let c=0; c<3; c++) {
+                // Determine bounds
+                const minX = boardX + c * cellSize;
+                const maxX = boardX + (c+1)*cellSize;
+                const minY = boardY + r * cellSize;
+                const maxY = boardY + (r+1)*cellSize;
+
+                let foundPuck = null;
+               
+                for(let p of pucks) {
+                    if (p.x > minX && p.x < maxX && p.y > minY && p.y < maxY) {
+                        foundPuck = p;
+                        break;
+                    }
+                }
+
+                if(foundPuck) {
+                    grid[r][c] = foundPuck.type === 'X' ? 1 : 2;
+                   
+                    // Draw active cell glow
+                    ctx.fillStyle = foundPuck.type === 'X' ? 'rgba(0, 200, 255, 0.1)' : 'rgba(255, 0, 100, 0.1)';
+                    ctx.fillRect(minX+5, minY+5, cellSize-10, cellSize-10);
+                }
+            }
+        }
+
+        // Logic
+        let winner = 0;
+        // Helper to check
+        const check = (v1, v2, v3) => (v1 !== 0 && v1 === v2 && v2 === v3);
+
+        // Rows
+        for(let i=0; i<3; i++) {
+            if(check(grid[i][0], grid[i][1], grid[i][2])) winner = grid[i][0];
+        }
+        // Cols
+        for(let i=0; i<3; i++) {
+            if(check(grid[0][i], grid[1][i], grid[2][i])) winner = grid[0][i];
+        }
+        // Diags
+        if(check(grid[0][0], grid[1][1], grid[2][2])) winner = grid[0][0];
+        if(check(grid[0][2], grid[1][1], grid[2][0])) winner = grid[0][2];
+
+        if (winner !== 0) {
+            gameActive = false;
+            let text = winner === 1 ? "BLUE PLAYER WINS!" : "RED PLAYER WINS!";
+            let color = winner === 1 ? "#00ccff" : "#ff0055";
+           
+            winMsg.innerText = text;
+            winMsg.style.color = color;
+            winMsg.style.display = 'block';
+            winMsg.style.textShadow = `0 0 40px ${color}`;
+            winMsg.style.borderColor = color;
+           
+            restartBtn.style.display = 'block';
+            restartBtn.style.background = `linear-gradient(45deg, ${color}, #fff)`;
+
+            // Explosion of particles in center
+            for(let i=0; i<100; i++) {
+                particles.push(new Particle(width/2, height/2, color, 15, 6, 3));
+                particles.push(new Particle(width/2, height/2, '#fff', 20, 3, 2));
+            }
+            shakeIntensity = 30;
+        }
+    }
+
+    function loop() {
+        frameCount++;
+       
+        // SCREENS HAKE
+        let shakeX = 0;
+        let shakeY = 0;
+        if (shakeIntensity > 0) {
+            shakeX = (Math.random() - 0.5) * shakeIntensity;
+            shakeY = (Math.random() - 0.5) * shakeIntensity;
+            shakeIntensity *= SHAKE_DECAY;
+            if (shakeIntensity < 0.5) shakeIntensity = 0;
+        }
+
+        ctx.save();
+        ctx.translate(shakeX, shakeY);
+
+        ctx.clearRect(-50, -50, width+100, height+100);
+       
+        drawRink();
+        drawBoard();
+
+        // Check Win before draw to highlight grid
+        checkWin();
+
+        // Updates & Collisions
+        players.forEach(p => {
+            p.handleInput();
+            p.update();
+        });
+        pucks.forEach(p => p.update());
+
+        checkCollision(players[0], players[1]);
+        players.forEach(player => pucks.forEach(puck => checkCollision(player, puck)));
+        for (let i = 0; i < pucks.length; i++) {
+            for (let j = i + 1; j < pucks.length; j++) {
+                checkCollision(pucks[i], pucks[j]);
+            }
+        }
+
+        // Draw Entities
+        // Draw Particles first (underneath)
+        particles.forEach((p, index) => {
+            p.update();
+            p.draw();
+            if (p.life <= 0) particles.splice(index, 1);
+        });
+
+        pucks.forEach(p => p.draw());
+        players.forEach(p => p.draw());
+       
+        ctx.restore();
+
+        requestAnimationFrame(loop);
+    }
+
+    restartBtn.addEventListener('click', resetGame);
+
+    init();
+    loop();
+
+</script>
+</body>
+</html>
